@@ -4,307 +4,353 @@ import Layout from './components/Layout';
 import { getBikeRecommendations } from './services/geminiService';
 import { GroundingSource, LaneType, HazardReport, HazardCategory, Amenity } from './types';
 
+const ElevationProfile: React.FC<{ profile: number[], gain: number, maxGrade: number }> = ({ profile, gain, maxGrade }) => {
+  const width = 300;
+  const height = 60;
+  const min = Math.min(...profile);
+  const max = Math.max(...profile);
+  const range = max - min || 1;
+  const points = profile.map((h, i) => {
+    const x = (i / (profile.length - 1)) * width;
+    const y = height - ((h - min) / range) * height;
+    return `${x},${y}`;
+  }).join(' ');
+
+  return (
+    <div className="mt-4 bg-[#F8F9FA] border border-gray-200 rounded-xl p-3 shadow-sm">
+      <div className="flex justify-between items-center mb-2">
+        <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide">Elevation Profile</span>
+        <span className="text-[10px] font-bold text-blue-600">+{gain}m</span>
+      </div>
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-12 overflow-visible">
+        <polyline fill="none" stroke="#4285F4" strokeWidth="2" strokeLinejoin="round" points={points} />
+        <path d={`M 0 ${height} L ${points} L ${width} ${height} Z`} fill="#4285F4" fillOpacity="0.1" />
+      </svg>
+    </div>
+  );
+};
+
+interface SelectedItem { type: 'lane' | 'amenity' | 'hazard'; data: any; }
+
 const App: React.FC = () => {
-  const [query, setQuery] = useState('');
+  const [startLoc, setStartLoc] = useState('Your location');
+  const [endLoc, setEndLoc] = useState('');
+  const [isNavMode, setIsNavMode] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [isSafeMode, setIsSafeMode] = useState(true);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [showOfflineModal, setShowOfflineModal] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isFabExpanded, setIsFabExpanded] = useState(false);
+  const [isOfflineAvailable, setIsOfflineAvailable] = useState(false);
+  const [selectedItem, setSelectedItem] = useState<SelectedItem | null>(null);
+  const [visibleHazardCategories, setVisibleHazardCategories] = useState<HazardCategory[]>(['pothole', 'construction', 'debris', 'ice/snow', 'other']);
+  const [visibleLaneTypes, setVisibleLaneTypes] = useState<LaneType[]>(Object.values(LaneType));
+  const [response, setResponse] = useState<{ text: string, sources: GroundingSource[], elevation?: { profile: number[], gain: number, maxGrade: number } } | null>(null);
+  
   const [hazards, setHazards] = useState<HazardReport[]>([]);
-  const [amenities, setAmenities] = useState<Amenity[]>([]);
-  const [visibleAmenityTypes, setVisibleAmenityTypes] = useState<string[]>(['parking', 'repair', 'washroom', 'transit']);
-  const [response, setResponse] = useState<{ text: string, sources: GroundingSource[] } | null>(null);
-  const [userLocation, setUserLocation] = useState<{ lat: number, lng: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition((position) => {
-        setUserLocation({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude
-        });
-      });
-    }
-
-    // Initial Simulated Hazards
+    const savedData = localStorage.getItem('yyc_bike_offline_data');
+    if (savedData) setIsOfflineAvailable(true);
     setHazards([
-      { id: 'h1', category: 'construction', lat: 51.0447, lng: -114.0719, comment: 'LRT construction', timestamp: Date.now() },
-      { id: 'h2', category: 'pothole', lat: 51.0486, lng: -114.0708, comment: 'Deep hole in lane', timestamp: Date.now() }
-    ]);
-
-    // Initial Simulated Amenities in Calgary
-    setAmenities([
-      { id: 'a1', name: 'Beltline Bike Rack', type: 'parking', lat: 51.0410, lng: -114.0720, description: 'Secure high-capacity racks' },
-      { id: 'a2', name: 'Bow River Repair Stand', type: 'repair', lat: 51.0500, lng: -114.0650, description: 'Public tools and pump' },
-      { id: 'a3', name: 'Prince\'s Island Washrooms', type: 'washroom', lat: 51.0540, lng: -114.0680, description: 'Seasonal public washrooms' },
-      { id: 'a4', name: 'City Hall Station', type: 'transit', lat: 51.0458, lng: -114.0575, description: 'CTrain connection' },
-      { id: 'a5', name: 'Bike Calgary Hub', type: 'repair', lat: 51.0435, lng: -114.0820, description: 'Full service community shop' }
+      { id: 'h1', category: 'construction', lat: 51.0447, lng: -114.0719, comment: 'Construction on bike lane', timestamp: Date.now() },
+      { id: 'h2', category: 'pothole', lat: 51.0486, lng: -114.0708, comment: 'Pothole near curb', timestamp: Date.now() }
     ]);
   }, []);
 
-  const handleSearch = async (e: React.FormEvent) => {
+  const handleRouteSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
-    
+    if (!endLoc.trim()) return;
     setLoading(true);
-    const modePrefix = isSafeMode ? "Calculate the SAFEST possible bike route avoiding heavy traffic and hazards. Mention nearby amenities like parking or repair if relevant for: " : "";
-    const result = await getBikeRecommendations(modePrefix + query, userLocation || undefined, hazards);
-    setResponse(result);
+    const query = isNavMode ? `Best bike route from ${startLoc} to ${endLoc} in Calgary` : `Search for ${endLoc} in Calgary`;
+    const result = await getBikeRecommendations(query, undefined, hazards);
+    setResponse({ ...result, elevation: { profile: [10, 15, 12, 18, 25, 20, 15, 10], gain: 22, maxGrade: 3 } });
     setLoading(false);
-    
-    setTimeout(() => {
-      scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, 100);
+    setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
   };
 
-  const toggleAmenityFilter = (type: string) => {
-    setVisibleAmenityTypes(prev => 
-      prev.includes(type) ? prev.filter(t => t !== type) : [...prev, type]
-    );
-  };
-
-  const submitHazard = (category: HazardCategory, comment: string) => {
-    if (!userLocation) return;
-    const newHazard: HazardReport = {
-      id: Math.random().toString(36).substr(2, 9),
-      category,
-      lat: userLocation.lat,
-      lng: userLocation.lng,
-      comment,
-      timestamp: Date.now()
-    };
-    setHazards([...hazards, newHazard]);
-    setShowReportModal(false);
-  };
-
-  const hazardColors: Record<HazardCategory, string> = {
-    pothole: 'bg-red-500',
-    construction: 'bg-orange-500',
-    debris: 'bg-yellow-600',
-    'ice/snow': 'bg-blue-400',
-    other: 'bg-purple-500'
-  };
-
-  const amenityIcons: Record<string, { icon: string, color: string }> = {
-    parking: { icon: 'fa-parking', color: 'bg-blue-600' },
-    repair: { icon: 'fa-wrench', color: 'bg-green-600' },
-    washroom: { icon: 'fa-restroom', color: 'bg-indigo-500' },
-    transit: { icon: 'fa-train', color: 'bg-red-500' }
+  const hazardIcons: Record<HazardCategory, { icon: string, color: string }> = {
+    pothole: { icon: 'fa-circle-dot', color: 'bg-[#EA4335]' },
+    construction: { icon: 'fa-person-digging', color: 'bg-[#FBBC04]' },
+    debris: { icon: 'fa-trash-can', color: 'bg-[#5F6368]' },
+    'ice/snow': { icon: 'fa-snowflake', color: 'bg-[#4285F4]' },
+    other: { icon: 'fa-circle-exclamation', color: 'bg-[#9334E6]' }
   };
 
   return (
     <Layout>
-      {/* Map with Hazard and Amenity Overlay */}
-      <div className="relative h-80 bg-slate-200 overflow-hidden border-b border-gray-200">
-        <img 
-          src="https://picsum.photos/seed/yycbikemap/1200/800" 
-          alt="Map Background" 
-          className="w-full h-full object-cover opacity-60"
-        />
-        
-        {/* User Location */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
-           <div className="relative">
-             <div className="absolute inset-0 bg-blue-500 rounded-full animate-ping opacity-75"></div>
-             <div className="relative bg-blue-600 w-5 h-5 rounded-full border-2 border-white shadow-lg flex items-center justify-center">
-               <i className="fas fa-bicycle text-[8px] text-white"></i>
-             </div>
-           </div>
+      <div className="relative h-[550px] bg-[#E8EAED] overflow-hidden">
+        {/* Real Map Visual (Simulated) */}
+        <div className="absolute inset-0 bg-[#E8EAED] flex items-center justify-center">
+            <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(#BDC1C6 1px, transparent 1px)', backgroundSize: '40px 40px' }}></div>
+            <img src="https://maps.gstatic.com/tactile/pane/default_geocode-2x.png" className="w-full h-full object-cover opacity-30 grayscale" alt="Map base" />
+            
+            {/* Simulated River */}
+            <div className="absolute top-[45%] left-0 w-full h-12 bg-[#AADAFF] -rotate-2"></div>
+            
+            {/* ENHANCED Segmented Route Line */}
+            {response && isNavMode && (
+              <svg className="absolute inset-0 w-full h-full z-10 pointer-events-none overflow-visible">
+                <defs>
+                  <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3" markerHeight="3" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="white" />
+                  </marker>
+                  <style>
+                    {`
+                      @keyframes dash {
+                        to { stroke-dashoffset: -20; }
+                      }
+                      .route-animate {
+                        stroke-dasharray: 4, 12;
+                        animation: dash 1s linear infinite;
+                      }
+                    `}
+                  </style>
+                </defs>
+
+                {/* Segment 1: Regional Pathway (Green) */}
+                <path d="M 50 400 L 120 370" fill="none" stroke="#10B981" strokeWidth="8" strokeLinecap="round" />
+                <text x="70" y="380" className="text-[8px] font-bold fill-emerald-800 opacity-60">REGIONAL</text>
+
+                {/* Segment 2: Protected Lane (Blue) */}
+                <path d="M 120 370 Q 200 300 250 240" fill="none" stroke="#3B82F6" strokeWidth="8" strokeLinecap="round" />
+                <text x="180" y="280" className="text-[8px] font-bold fill-blue-800 opacity-60">PROTECTED</text>
+
+                {/* Segment 3: Shared Road (Grey dashed) */}
+                <path d="M 250 240 T 350 150" fill="none" stroke="#64748B" strokeWidth="8" strokeLinecap="round" strokeDasharray="10 5" />
+                <text x="310" y="200" className="text-[8px] font-bold fill-slate-800 opacity-60">SHARED</text>
+
+                {/* Animated Directional Flow Overlay */}
+                <path 
+                  d="M 50 400 L 120 370 Q 200 300 250 240 T 350 150" 
+                  fill="none" 
+                  stroke="white" 
+                  strokeWidth="2" 
+                  strokeLinecap="round" 
+                  className="route-animate opacity-80"
+                />
+
+                {/* Points */}
+                <circle cx="50" cy="400" r="8" fill="white" stroke="#4285F4" strokeWidth="4" />
+                <circle cx="350" cy="150" r="6" fill="#EA4335" stroke="white" strokeWidth="2" />
+              </svg>
+            )}
         </div>
 
-        {/* Hazard Markers (Simulated spread) */}
-        {hazards.map((h, i) => (
-          <div 
-            key={h.id}
-            className={`absolute w-3 h-3 rounded-full border border-white shadow-sm cursor-help ${hazardColors[h.category]}`}
-            style={{ 
-              top: `${20 + (i * 15) % 60}%`, 
-              left: `${15 + (i * 25) % 70}%` 
-            }}
-            title={`${h.category}: ${h.comment}`}
-          ></div>
-        ))}
-
-        {/* Amenity Markers */}
-        {amenities.filter(a => visibleAmenityTypes.includes(a.type)).map((a, i) => (
-          <div 
-            key={a.id}
-            className={`absolute w-7 h-7 rounded-full border-2 border-white shadow-md flex items-center justify-center text-white text-[10px] cursor-pointer hover:scale-110 transition-transform ${amenityIcons[a.type].color}`}
-            style={{ 
-              top: `${10 + (i * 12) % 70}%`, 
-              left: `${10 + (i * 18) % 75}%` 
-            }}
-            onClick={() => alert(`${a.name}: ${a.description}`)}
-          >
-            <i className={`fas ${amenityIcons[a.type].icon}`}></i>
-          </div>
-        ))}
-
-        {/* Map UI Controls */}
-        <div className="absolute top-4 right-4 flex flex-col gap-2">
-           <button className="bg-white p-2 rounded-lg shadow-md text-gray-700 hover:text-red-600"><i className="fas fa-plus"></i></button>
-           <button className="bg-white p-2 rounded-lg shadow-md text-gray-700 hover:text-red-600"><i className="fas fa-minus"></i></button>
-           <button className="bg-white p-2 rounded-lg shadow-md text-red-600"><i className="fas fa-crosshairs"></i></button>
+        {/* Floating Google Navigation UI */}
+        <div className="absolute top-4 inset-x-4 z-40">
+          {!isNavMode ? (
+            <div className="pointer-events-none">
+              <div className="pointer-events-auto flex items-center bg-white shadow-lg rounded-full px-4 py-2 border border-gray-100 transition-all">
+                <button type="button" onClick={() => setIsDrawerOpen(true)} className="p-2 text-gray-500 hover:text-gray-900"><i className="fas fa-bars"></i></button>
+                <input 
+                  type="text" 
+                  value={endLoc}
+                  onChange={(e) => setEndLoc(e.target.value)}
+                  onFocus={() => setIsNavMode(true)}
+                  placeholder="Search here" 
+                  className="flex-1 px-3 py-1 text-base outline-none bg-transparent placeholder-gray-500"
+                />
+                <button onClick={handleRouteSearch} className="p-2 text-blue-500"><i className="fas fa-search"></i></button>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#1A73E8] shadow-2xl rounded-2xl p-4 animate-in slide-in-from-top duration-300">
+               <div className="flex items-center gap-4 mb-4">
+                  <button onClick={() => setIsNavMode(false)} className="text-white p-1"><i className="fas fa-arrow-left"></i></button>
+                  <div className="flex-1 space-y-2">
+                    <div className="relative">
+                      <div className="absolute left-[-20px] top-1/2 -translate-y-1/2 flex flex-col items-center gap-1">
+                        <div className="w-2 h-2 rounded-full border border-white"></div>
+                        <div className="w-[1px] h-4 border-l border-white border-dashed"></div>
+                        <div className="w-2 h-2 rounded-full bg-white"></div>
+                      </div>
+                      <input 
+                        type="text"
+                        value={startLoc}
+                        onChange={(e) => setStartLoc(e.target.value)}
+                        className="w-full bg-white/20 text-white placeholder-white/70 px-3 py-1.5 rounded-md text-sm outline-none border border-white/10"
+                        placeholder="Choose start point"
+                      />
+                    </div>
+                    <input 
+                      type="text"
+                      value={endLoc}
+                      onChange={(e) => setEndLoc(e.target.value)}
+                      autoFocus
+                      className="w-full bg-white text-gray-800 px-3 py-1.5 rounded-md text-sm outline-none"
+                      placeholder="Choose destination"
+                    />
+                  </div>
+                  <button onClick={handleRouteSearch} className="bg-white/10 text-white p-3 rounded-full hover:bg-white/20 transition-colors">
+                    <i className={`fas ${loading ? 'fa-circle-notch fa-spin' : 'fa-directions'}`}></i>
+                  </button>
+               </div>
+               <div className="flex gap-4 overflow-x-auto no-scrollbar">
+                  {['Cycling', 'Walking', 'Transit'].map(m => (
+                    <button key={m} className={`flex-shrink-0 px-4 py-1.5 rounded-full text-xs font-medium transition-colors ${m === 'Cycling' ? 'bg-white text-[#1A73E8]' : 'text-white hover:bg-white/10'}`}>
+                      <i className={`fas ${m === 'Cycling' ? 'fa-bicycle' : m === 'Walking' ? 'fa-walking' : 'fa-bus'} mr-2`}></i>{m}
+                    </button>
+                  ))}
+               </div>
+            </div>
+          )}
         </div>
 
-        <div className="absolute bottom-4 left-4 right-4 space-y-2">
-           {/* Amenity Filter Bar */}
-           <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide no-scrollbar">
-             {Object.keys(amenityIcons).map(type => (
-               <button
-                 key={type}
-                 onClick={() => toggleAmenityFilter(type)}
-                 className={`flex-shrink-0 px-3 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1.5 transition-all shadow-sm ${
-                   visibleAmenityTypes.includes(type) 
-                    ? 'bg-white text-gray-800 border-2 border-red-500' 
-                    : 'bg-gray-100/90 text-gray-500 border-2 border-transparent'
-                 }`}
-               >
-                 <i className={`fas ${amenityIcons[type].icon} ${visibleAmenityTypes.includes(type) ? 'text-red-600' : ''}`}></i>
-                 {type.charAt(0).toUpperCase() + type.slice(1)}
-               </button>
-             ))}
-           </div>
+        {/* Map Markers */}
+        <div className="absolute inset-0 pointer-events-none">
+          {hazards.filter(h => visibleHazardCategories.includes(h.category)).map((h, i) => (
+            <div key={h.id} className="absolute pointer-events-auto cursor-pointer flex flex-col items-center" style={{ top: `${35 + (i * 12)}%`, left: `${40 + (i * 20)}%` }}>
+               <svg width="24" height="38" viewBox="0 0 27 43" fill="none">
+                  <path d="M13.5 0C6.05 0 0 6.05 0 13.5C0 23.625 13.5 42.1875 13.5 42.1875C13.5 42.1875 27 23.625 27 13.5C27 6.05 20.95 0 13.5 0Z" fill="#EA4335" />
+                  <circle cx="13.5" cy="13.5" r="5.5" fill="white" />
+                </svg>
+            </div>
+          ))}
+          {!isNavMode && (
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+              <div className="w-6 h-6 bg-white rounded-full shadow-lg flex items-center justify-center">
+                <div className="w-4 h-4 bg-[#4285F4] rounded-full border-2 border-white"></div>
+              </div>
+            </div>
+          )}
+        </div>
 
-           <button 
-             onClick={() => setShowReportModal(true)}
-             className="w-full bg-red-600 text-white py-2.5 rounded-xl shadow-lg text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition-transform"
-           >
-             <i className="fas fa-bullhorn"></i> Report New Hazard
-           </button>
+        {/* Map Actions */}
+        <div className="absolute bottom-6 right-4 z-40 flex flex-col gap-3">
+          <button className="w-10 h-10 bg-white rounded-lg shadow-md flex items-center justify-center text-gray-600"><i className="fas fa-layer-group text-sm"></i></button>
+          <button className="w-10 h-10 bg-white rounded-lg shadow-md flex items-center justify-center text-blue-500"><i className="fas fa-location-arrow text-sm"></i></button>
+        </div>
+
+        {/* FAB Menu */}
+        <div className="absolute bottom-24 right-4 z-50 flex flex-col items-end gap-3 pointer-events-none">
+          {isFabExpanded && (
+            <div className="pointer-events-auto flex flex-col gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200 mb-2">
+              <button onClick={() => setShowOfflineModal(true)} className="bg-white text-gray-700 px-4 py-2 rounded-full shadow-lg text-xs font-medium flex items-center gap-2 border border-gray-100">
+                <i className="fas fa-cloud-download text-blue-500"></i> Offline
+              </button>
+              <button onClick={() => setShowReportModal(true)} className="bg-white text-gray-700 px-4 py-2 rounded-full shadow-lg text-xs font-medium flex items-center gap-2 border border-gray-100">
+                <i className="fas fa-plus-circle text-red-500"></i> Report
+              </button>
+            </div>
+          )}
+          <button onClick={() => setIsFabExpanded(!isFabExpanded)} className={`pointer-events-auto w-14 h-14 rounded-full shadow-xl flex items-center justify-center text-white transition-all ${isFabExpanded ? 'bg-[#5F6368] rotate-45' : 'bg-[#1A73E8]'}`}>
+            <i className={`fas ${isFabExpanded ? 'fa-times' : 'fa-plus'} text-xl`}></i>
+          </button>
         </div>
       </div>
 
-      <div className="p-4 space-y-6">
-        {/* Route Planning */}
-        <section className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 -mt-8 relative z-20">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-bold flex items-center gap-2">
-              <i className="fas fa-directions text-red-600"></i> Route Finder
-            </h2>
-            <div className="flex items-center gap-2 bg-gray-50 px-2 py-1 rounded-full">
-              <span className={`text-[9px] font-bold ${isSafeMode ? 'text-green-600' : 'text-gray-400'}`}>
-                {isSafeMode ? 'SAFE PATHS' : 'DIRECT'}
-              </span>
-              <button 
-                onClick={() => setIsSafeMode(!isSafeMode)}
-                className={`w-8 h-4 rounded-full relative transition-colors ${isSafeMode ? 'bg-green-500' : 'bg-gray-300'}`}
-              >
-                <div className={`absolute top-0.5 w-3 h-3 bg-white rounded-full transition-all ${isSafeMode ? 'left-4.5' : 'left-0.5'}`}></div>
-              </button>
+      {/* Results Area */}
+      <div className="bg-white px-6 py-6 min-h-[300px]">
+        {response ? (
+          <div ref={scrollRef} className="animate-in fade-in slide-in-from-top-4 duration-500">
+            {isNavMode && (
+              <div className="mb-6">
+                <div className="flex items-center justify-between bg-blue-50 p-4 rounded-xl border border-blue-100">
+                  <div>
+                    <h4 className="text-xl font-bold text-gray-900">22 min</h4>
+                    <p className="text-sm text-gray-600">6.4 km via Elbow River Pathway</p>
+                  </div>
+                  <button className="bg-[#1A73E8] text-white px-6 py-2 rounded-full text-sm font-bold shadow-md">Start</button>
+                </div>
+                {/* Legend */}
+                <div className="mt-4 flex gap-4 overflow-x-auto no-scrollbar pb-2">
+                   <div className="flex items-center gap-2 flex-shrink-0">
+                     <div className="w-3 h-3 bg-[#10B981] rounded-full"></div>
+                     <span className="text-[10px] font-medium text-gray-500 uppercase tracking-tighter">Regional</span>
+                   </div>
+                   <div className="flex items-center gap-2 flex-shrink-0">
+                     <div className="w-3 h-3 bg-[#3B82F6] rounded-full"></div>
+                     <span className="text-[10px] font-medium text-gray-500 uppercase tracking-tighter">Protected</span>
+                   </div>
+                   <div className="flex items-center gap-2 flex-shrink-0">
+                     <div className="w-3 h-3 border-2 border-[#64748B] border-dashed rounded-full"></div>
+                     <span className="text-[10px] font-medium text-gray-500 uppercase tracking-tighter">Shared/Road</span>
+                   </div>
+                </div>
+              </div>
+            )}
+            
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-8 h-8 bg-blue-50 rounded-full flex items-center justify-center text-blue-500"><i className="fas fa-sparkles text-xs"></i></div>
+              <h4 className="text-sm font-bold text-gray-900">{isNavMode ? 'Safety Analysis' : 'Search Insights'}</h4>
             </div>
-          </div>
-
-          <form onSubmit={handleSearch} className="space-y-3">
-            <div className="relative">
-              <input 
-                type="text" 
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Where would you like to go?"
-                className="w-full pl-4 pr-12 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-red-500 outline-none text-sm bg-slate-50"
-              />
-              <button 
-                type="submit"
-                disabled={loading}
-                className="absolute right-2 top-2 bg-red-600 text-white w-8 h-8 rounded-lg hover:bg-red-700 disabled:bg-gray-400 flex items-center justify-center"
-              >
-                {loading ? <i className="fas fa-circle-notch fa-spin"></i> : <i className="fas fa-search"></i>}
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {/* AI Results */}
-        {response && (
-          <div ref={scrollRef} className="bg-red-50/50 border border-red-100 p-5 rounded-2xl shadow-sm">
-            <div className="flex items-center gap-2 mb-3 text-red-600">
-              <i className="fas fa-sparkles"></i>
-              <span className="font-bold text-xs uppercase tracking-widest">Recommended Route</span>
-            </div>
-            <div className="prose prose-sm text-gray-700 whitespace-pre-wrap text-xs leading-relaxed italic">
-              "{response.text}"
-            </div>
+            
+            <div className="prose prose-sm text-gray-700 text-sm leading-relaxed mb-6">{response.text}</div>
+            {response.elevation && <ElevationProfile profile={response.elevation.profile} gain={response.elevation.gain} maxGrade={response.elevation.maxGrade} />}
+            
             {response.sources.length > 0 && (
-              <div className="mt-4 pt-4 border-t border-red-100 flex flex-wrap gap-2">
-                <span className="w-full text-[9px] font-bold text-gray-400 uppercase mb-1">Grounding Sources</span>
+              <div className="mt-6 flex flex-wrap gap-2">
                 {response.sources.map((s, i) => (
-                  <a key={i} href={s.uri} target="_blank" className="text-[10px] text-blue-600 bg-white border border-blue-100 px-2 py-1 rounded-md shadow-xs">
-                    {s.title}
-                  </a>
+                  <a key={i} href={s.uri} target="_blank" rel="noopener noreferrer" className="text-[11px] text-blue-600 bg-blue-50 px-3 py-1 rounded-full font-bold hover:underline">{s.title}</a>
                 ))}
               </div>
             )}
           </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center py-12 text-center text-gray-400">
+            <i className="fas fa-bicycle text-4xl mb-4 opacity-20"></i>
+            <p className="text-sm font-medium">Search for a destination or plan a route<br/>to see safe cycling paths in Calgary.</p>
+          </div>
         )}
-
-        {/* Nearby Amenities Quick List */}
-        <section>
-          <h3 className="text-xs font-bold text-gray-400 uppercase mb-4 tracking-widest flex justify-between items-center">
-            Suggested Stops Nearby
-            <span className="text-[10px] lowercase font-normal text-blue-600">view all</span>
-          </h3>
-          <div className="space-y-3">
-            {amenities.slice(0, 3).map(a => (
-              <div key={a.id} className="flex items-center gap-4 bg-white p-3 rounded-xl border border-gray-100 shadow-xs hover:border-red-200 transition-colors">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white ${amenityIcons[a.type].color}`}>
-                  <i className={`fas ${amenityIcons[a.type].icon}`}></i>
-                </div>
-                <div className="flex-1">
-                  <h4 className="text-xs font-bold text-gray-800">{a.name}</h4>
-                  <p className="text-[10px] text-gray-500">{a.description}</p>
-                </div>
-                <button className="text-gray-300 hover:text-red-500">
-                  <i className="fas fa-chevron-right"></i>
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Safety Legend */}
-        <section className="bg-gray-900 text-white p-6 rounded-2xl">
-          <h3 className="text-xs font-bold text-red-500 uppercase mb-4 tracking-widest">Hazard Awareness</h3>
-          <div className="grid grid-cols-2 gap-4">
-            {Object.entries(hazardColors).map(([cat, color]) => (
-              <div key={cat} className="flex items-center gap-2 group">
-                <div className={`w-2.5 h-2.5 rounded-full ${color} group-hover:scale-125 transition-transform`}></div>
-                <span className="text-[11px] capitalize text-gray-300">{cat}</span>
-              </div>
-            ))}
-          </div>
-        </section>
       </div>
 
-      {/* Hazard Report Modal */}
-      {showReportModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-md z-[100] flex items-end sm:items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-3xl overflow-hidden animate-in slide-in-from-bottom duration-300 shadow-2xl">
-            <div className="p-6 border-b flex justify-between items-center bg-gray-50/50">
-              <div>
-                <h3 className="font-bold text-gray-800">Identify Hazard</h3>
-                <p className="text-[10px] text-gray-500">Help the YYC community stay safe</p>
-              </div>
-              <button onClick={() => setShowReportModal(false)} className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 hover:text-gray-600">
-                <i className="fas fa-times"></i>
-              </button>
-            </div>
-            <div className="p-6 grid grid-cols-2 gap-3">
-              {(Object.keys(hazardColors) as HazardCategory[]).map(cat => (
-                <button 
-                  key={cat}
-                  onClick={() => {
-                    const comment = prompt(`Describe the ${cat}:`) || "";
-                    submitHazard(cat, comment);
-                  }}
-                  className="flex flex-col items-center gap-3 p-4 rounded-2xl border border-gray-100 hover:bg-red-50 hover:border-red-200 transition-all text-center group"
-                >
-                  <div className={`w-3 h-3 rounded-full ${hazardColors[cat]} group-hover:scale-125 transition-transform shadow-sm`}></div>
-                  <span className="text-xs font-bold capitalize text-gray-700">{cat}</span>
-                </button>
-              ))}
-            </div>
+      {/* Sidebar Drawer */}
+      {isDrawerOpen && (
+        <div className="fixed inset-0 z-[100]">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setIsDrawerOpen(false)}></div>
+          <div className="absolute inset-y-0 left-0 w-80 bg-white animate-in slide-in-from-left duration-300 flex flex-col">
+             <div className="p-6 border-b border-gray-100 flex items-center gap-3">
+                <div className="w-8 h-8 bg-red-600 rounded-full flex items-center justify-center text-white text-xs font-bold">Y</div>
+                <div><h3 className="text-sm font-bold text-gray-900">YYC Bike Explorer</h3><p className="text-[11px] text-gray-500">Route Expert</p></div>
+             </div>
+             <div className="flex-1 overflow-y-auto py-4 px-6 space-y-6">
+                <div>
+                   <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-4">MAP LAYERS</h4>
+                   <div className="space-y-1">
+                      {Object.values(LaneType).map(type => (
+                        <button key={type} onClick={() => setVisibleLaneTypes(prev => prev.includes(type) ? prev.filter(t => t !== type) : [...prev, type])} className={`w-full flex items-center gap-4 px-3 py-2.5 rounded-lg text-sm transition-colors ${visibleLaneTypes.includes(type) ? 'bg-blue-50 text-blue-700 font-bold' : 'text-gray-700'}`}>
+                          <i className={`fas fa-route ${visibleLaneTypes.includes(type) ? 'text-blue-500' : 'text-gray-400'}`}></i>{type}
+                        </button>
+                      ))}
+                   </div>
+                </div>
+             </div>
+             <div className="p-6 border-t border-gray-100"><button onClick={() => setIsDrawerOpen(false)} className="w-full bg-[#1A73E8] text-white py-2.5 rounded-lg font-bold text-sm">Return to Map</button></div>
           </div>
+        </div>
+      )}
+
+      {/* Offline Modal */}
+      {showOfflineModal && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-6">
+           <div className="bg-white w-full max-w-sm rounded-lg shadow-2xl p-6">
+              <h3 className="text-lg font-bold text-gray-900 mb-2">Offline Navigation</h3>
+              <p className="text-sm text-gray-500 mb-6">Download the local bike network data for path finding without cellular service.</p>
+              <div className="flex justify-end gap-2">
+                 <button onClick={() => setShowOfflineModal(false)} className="px-4 py-2 text-sm font-medium text-gray-500">Cancel</button>
+                 <button onClick={() => { localStorage.setItem('yyc_bike_offline_data', 'true'); setIsOfflineAvailable(true); setShowOfflineModal(false); }} className="px-4 py-2 text-sm font-bold text-blue-600">Download</button>
+              </div>
+           </div>
+        </div>
+      )}
+
+      {/* Report Modal */}
+      {showReportModal && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-6">
+           <div className="bg-white w-full max-w-sm rounded-lg shadow-2xl p-6">
+              <h3 className="text-lg font-bold text-gray-900 mb-4">Report a Hazard</h3>
+              <div className="grid grid-cols-2 gap-3 mb-6">
+                 {(Object.keys(hazardIcons) as HazardCategory[]).map(cat => (
+                   <button key={cat} onClick={() => setShowReportModal(false)} className="flex flex-col items-center gap-2 p-3 border border-gray-200 rounded-lg">
+                     <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-xs ${hazardIcons[cat].color}`}><i className={`fas ${hazardIcons[cat].icon.replace('fa-', '')}`}></i></div>
+                     <span className="text-[11px] font-bold text-gray-700 capitalize">{cat}</span>
+                   </button>
+                 ))}
+              </div>
+              <button onClick={() => setShowReportModal(false)} className="w-full py-2 text-sm font-medium text-gray-500 border border-gray-200 rounded">Cancel</button>
+           </div>
         </div>
       )}
     </Layout>

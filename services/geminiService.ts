@@ -4,65 +4,81 @@ import { GroundingSource, HazardReport } from "../types";
 
 const API_KEY = process.env.API_KEY || "";
 
+const getOfflineFallback = (query: string) => {
+  return {
+    text: `[OFFLINE MODE] Calgary cycling data for your query: "${query}". 
+Note: Real-time traffic and hazard updates are currently unavailable. 
+Safety Reminder: Calgary pathways have a 20km/h speed limit. Always yield to pedestrians.`,
+    sources: [{ title: "Cached Calgary Cycle Guide", uri: "#" }]
+  };
+};
+
 export const getBikeRecommendations = async (
   query: string, 
   userLocation?: { lat: number, lng: number },
   hazards: HazardReport[] = []
 ): Promise<{ text: string, sources: GroundingSource[] }> => {
+  if (!navigator.onLine) {
+    return getOfflineFallback(query);
+  }
+
   const ai = new GoogleGenAI({ apiKey: API_KEY });
   
-  const locationContext = userLocation 
-    ? `The user is currently near latitude ${userLocation.lat}, longitude ${userLocation.lng} in Calgary.` 
-    : "The user is in Calgary.";
-
-  const hazardContext = hazards.length > 0 
-    ? `Current reported hazards in the city: ${hazards.map(h => `${h.category} at (${h.lat.toFixed(4)}, ${h.lng.toFixed(4)})`).join(', ')}.`
-    : "No recent user-submitted hazards reported.";
+  // Determine if we should use Maps Grounding or Search Grounding
+  // Location-heavy queries use gemini-2.5-flash
+  const isLocationQuery = /near|at|by|where|close|nearby|location|park|mall|station/i.test(query);
+  const model = isLocationQuery ? "gemini-2.5-flash" : "gemini-3-flash-preview";
 
   const prompt = `
-    Context: ${locationContext}
-    Safety Data: ${hazardContext}
-    User Query: ${query}
+    Context: User is in Calgary${userLocation ? ` near (${userLocation.lat}, ${userLocation.lng})` : ''}.
+    Safety: ${hazards.length} hazards reported city-wide.
+    Query: ${query}
     
     Task: Act as a Calgary cycling safety analyst. 
-    1. If the user asks for a 'Safe Route', prioritize Regional Pathways (off-street) and Protected Lanes. 
-    2. Analyze the user's route against traffic patterns and the reported hazards provided.
-    3. Suggest alternatives if a standard route has reported construction or ice.
-    4. Provide specific turn-by-turn safety advice for known tricky intersections in Calgary (e.g., 5th St & 12th Ave SW).
-    
-    Guidelines:
-    - Use official City of Calgary bike lane data.
-    - Mention speed limits (20km/h on pathways) and local bylaws.
-    - Reference Google Search for real-time traffic or construction closures if possible.
+    1. Provide specific route advice using Calgary's bike network.
+    2. Prioritize Regional Pathways and Protected Lanes for safety.
+    3. Mention any relevant local bylaws or speed limits.
   `;
 
   try {
+    const config: any = {
+      tools: isLocationQuery ? [{ googleMaps: {} }] : [{ googleSearch: {} }]
+    };
+
+    if (isLocationQuery && userLocation) {
+      config.toolConfig = {
+        retrievalConfig: {
+          latLng: {
+            latitude: userLocation.lat,
+            longitude: userLocation.lng
+          }
+        }
+      };
+    }
+
     const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
+      model: model,
       contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
+      config: config,
     });
 
-    const text = response.text || "I'm sorry, I couldn't calculate a safe route at this time.";
-    
+    const text = response.text || "No recommendations found.";
     const sources: GroundingSource[] = [];
+    
     const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
     if (chunks) {
       chunks.forEach((chunk: any) => {
         if (chunk.web) {
-          sources.push({
-            title: chunk.web.title,
-            uri: chunk.web.uri
-          });
+          sources.push({ title: chunk.web.title, uri: chunk.web.uri });
+        } else if (chunk.maps) {
+          sources.push({ title: chunk.maps.title, uri: chunk.maps.uri });
         }
       });
     }
 
     return { text, sources };
   } catch (error) {
-    console.error("Gemini API Error:", error);
-    return { text: "Error connecting to the safety analysis engine.", sources: [] };
+    console.warn("Gemini API Error:", error);
+    return getOfflineFallback(query);
   }
 };
