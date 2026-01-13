@@ -1,7 +1,7 @@
 {
-  "name": "Calgary Bike Mapper",
-  "description": "A comprehensive mobile-friendly application for navigating Calgary's extensive bike network, featuring real-time route discovery, safety information, and amenity mapping using Gemini-3-Flash with Google Search grounding.",
   "requestFramePermissions": [
     "geolocation"
-  ]
+  ],
+  "name": "",
+  "description": ""
 }
